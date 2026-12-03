@@ -1,179 +1,203 @@
 # ISO8583 Analyzer
 
-<img src="https://www.python.org/static/community_logos/python-logo-master-v3-TM.png" alt="Python" width="180">
+![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
+![PySide6](https://img.shields.io/badge/PySide6-6.11-41CD52?logo=qt&logoColor=white)
+![Windows](https://img.shields.io/badge/Windows-10%2F11-0078D6?logo=windows&logoColor=white)
+![ISO 8583](https://img.shields.io/badge/ISO-8583-1f6feb)
 
-Aplicación de escritorio profesional para analizar, interpretar y decodificar
-mensajes **ISO 8583** utilizados en sistemas financieros y transacciones
-electrónicas. Pensada para equipos de **QA**, **desarrollo** e **integración**.
+Aplicación de escritorio para **Windows** que analiza, valida e interpreta mensajes **ISO 8583** utilizados en sistemas financieros y transacciones electrónicas. Está pensada para equipos de **QA**, **desarrollo**, **integración** y **soporte**.
 
-> Creado por **Keiner** — también conocido como **el Chivalez**.
+Todo el análisis se realiza localmente: la aplicación no envía las tramas a ningún servicio externo.
+
+---
+
+## Descarga
+
+| Plataforma | Archivo |
+|---|---|
+| Windows 10/11 (64-bit) | [ISO8583 Analyzer.exe](https://github.com/keinergarcia/ISO8583-Analyzer/raw/master/dist/ISO8583%20Analyzer.exe) |
+
+No requiere instalación. Descarga el ejecutable y ábrelo. La aplicación crea su historial en una carpeta `history/` junto al `.exe`.
+
+> Es una aplicación de escritorio. **No es un APK de Android.**
+
+---
 
 ## Características
 
-- **Análisis automático** de la trama: Longitud, TPDU, MTI, bitmap primario y secundario.
-- **Diccionario ISO 8583**: descripción de los 128 Data Elements (DE).
-- **Decodificador EMV** (Campo 55) con interpretación de tags (BER-TLV): criptograma,
-  AIP, ATC, moneda, tipo de transacción, etc.
-- **Interpretación automática** de: campos presentes/ausentes, longitud de cada campo,
-  tipo, valor y bytes en bruto.
-- **Validaciones**: hexadecimal inválido, caracteres no permitidos, longitud incorrecta,
-  bitmap inválido, campos incompletos y longitudes inconsistentes.
-- **Modo BCD (empacado) y ASCII**, con detección automática de codificación.
-- **Conversores**: HEX ⇄ ASCII, BCD ⇄ Decimal, HEX ⇄ Decimal (int), HEX ⇄ Binario,
-  Decimal ⇄ Binario, eliminar/agregar espacios, copiar resultado.
-- **Resumen de transacción**: monto con minor units según moneda, moneda, hora y fecha.
-- **Exportación** del análisis completo a **TXT** y **JSON** (PDF planificado).
-- **Historial automático** de los últimos análisis (fecha, hora, MTI, TPDU, nº de campos)
-  con recarga de la trama en un clic.
-- **Perfiles configurables** por entidad (especificaciones JSON, p. ej. Promerica).
-- **Interfaz oscura moderna**, responsive, con iconos y tipografías legibles.
+### Análisis y decodificación
+- Detección automática de **longitud, TPDU, MTI, bitmap primario/secundario** y codificación **BCD/ASCII**.
+- Decodificación de los **128 Data Elements (DE)** con tipo, longitud, valor y bytes en bruto.
+- Interpretación de **EMV (Campo 55)** mediante BER-TLV: criptograma, AIP, ATC, moneda, tipo de transacción, entre otros.
+- Organización automática de la trama HEX al pegarla, sin botones adicionales.
+- Contabilización clara de la longitud: campos consumidos, bytes posteriores y total.
 
-## Tecnologías
+### Campos compuestos
+- **DE60, DE61 y DE63** se muestran separados por su delimitador (`|`, comas o JSON).
+- Cada desglose indica el **número de campos** y se puede **plegar o desplegar** para ahorrar espacio.
+- Notas automáticas por elemento: IP, MAC, fecha, hora, valores vacíos, etc.
+- **DE64** reconstruye el payload encapsulado e indica su procedencia exacta dentro de la trama.
+- El **Resumen de Transacción** solo aparece cuando hay monto, moneda, fecha u hora que mostrar.
 
-- Python 3.13
-- PySide6
-- PyInstaller
-- Pillow
-- pyperclip
-- darkdetect
-- pyqtdarktheme
-- pytest / pytest-cov
+### Validación
+- HEX inválido o con caracteres no permitidos.
+- Longitudes inconsistentes, bitmap inválido y campos incompletos.
+- Verificación de payloads posteriores y datos encapsulados.
+- Hallazgos clasificados como errores, advertencias e información.
 
-## Instalación
+### Productividad
+- **Preparador de Tramas** para extraer el HEX real desde hexdumps, offsets y columnas ASCII.
+- **Formato** estilo visor hexadecimal (HEX/ASCII/binario/BCD).
+- **Conversores** HEX ⇄ ASCII, BCD ⇄ Decimal, HEX ⇄ Decimal, HEX ⇄ Binario y utilidades de espacios.
+- **Historial** de los últimos análisis con recarga en un clic.
+- **Exportación** del análisis completo a **TXT** y **JSON**.
+- **Perfiles configurables** por entidad mediante JSON (incluye perfil Promerica).
+- **Centro de Referencia** con fichas de campos, MTI, monedas y códigos de respuesta.
+
+### Interfaz
+- Tema oscuro, tipografía monoespaciada para datos y diseño adaptado a escritorio.
+- Pestañas: **Análisis · Historial · Conversores · Formato · Preparador · Referencia**.
+- Botones de ejemplo básico y ejemplo EMV para empezar sin datos propios.
+
+---
+
+## Uso rápido
+
+1. Abre la aplicación.
+2. Pega la trama ISO 8583 en hexadecimal (con o sin espacios). El HEX se organiza automáticamente.
+3. Pulsa **Analizar**.
+4. Revisa las secciones del resultado y despliega los campos compuestos que necesites.
+5. Usa **Historial**, **Conversores**, **Formato** o **Preparador** según tu flujo de trabajo.
+
+También puedes probar con los botones **Ejemplo básico** y **Ejemplo EMV**.
+
+---
+
+## Requisitos
+
+**Ejecutable:** Windows 10/11 de 64 bits.
+
+**Código fuente:**
+- Python 3.13 o superior.
+- Dependencias de `requirements.txt`:
 
 ```bash
 pip install -r requirements.txt
 ```
 
-## Uso
+---
+
+## Instalación desde código
 
 ```bash
+git clone https://github.com/keinergarcia/ISO8583-Analyzer.git
+cd ISO8583-Analyzer
+
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+
 python main.py
 ```
 
-1. Pegue la trama ISO 8583 en hexadecimal (con o sin espacios).
-2. Presione **Analizar** (o Enter).
-3. Explore los resultados por secciones: Longitud, TPDU, MTI, Bitmap, Campos activos
-   y cada Data Element con su valor y bytes.
-4. Use **Historial** para recargar análisis previos y **Conversores** para utilidades.
+En Linux/macOS, la activación del entorno cambia a `source .venv/bin/activate`.
 
-### Ejemplos rápidos
+---
 
-- Botón **Ejemplo básico**: trama con DE3, DE11, DE41, DE60, DE63 y DE64.
-- Botón **Ejemplo EMV**: trama con Campo 55 decodificado.
+## Generar el ejecutable
 
-## Estructura del proyecto
-
-```
-ISO8583_Analyzer/
-├── app.py                    # Punto de entrada: tema, icono y ventana
-├── main.py                   # Acceso directo (python main.py)
-├── conftest.py               # Configuración de pytest
-├── requirements.txt
-├── README.md
-├── ISO8583_Analyzer.spec     # Especificación de PyInstaller
-├── assets/                   # Iconos de la aplicación
-│   └── app_icon.png
-├── currencies.json           # Monedas ISO 4217 (código y minor units)
-├── fields.json               # Diccionario de Data Elements (personalizable)
-├── core/                     # Lógica de análisis (sin dependencias de UI)
-│   ├── api.py                # API pública de análisis
-│   ├── parser.py             # Analizador principal
-│   ├── bitmap.py             # Bitmap primario/secundario
-│   ├── tpdu.py               # TPDU
-│   ├── mti.py                # MTI y su interpretación
-│   ├── emv.py                # Decodificador EMV (BER-TLV)
-│   ├── converters.py         # HEX/ASCII/BCD/Decimal/Binario
-│   ├── currency.py           # Detección y formato de moneda
-│   ├── fields.py             # Diccionario de Data Elements
-│   ├── field_interpreter.py  # Interpretación de valores por campo
-│   ├── transaction_summary.py# Resumen de transacción (monto, hora, moneda)
-│   ├── exporter.py           # Exportación TXT/JSON
-│   ├── history.py            # Historial JSON
-│   ├── issues.py             # Validaciones y problemas detectados
-│   ├── utils.py              # Utilidades compartidas
-│   ├── model/                # Modelo de mensaje
-│   │   └── message.py
-│   ├── profiles/             # Perfiles de entidades
-│   │   ├── model.py          # Modelo de perfil
-│   │   ├── registry.py       # Registro de perfiles
-│   │   └── specs/            # Especificaciones JSON (p. ej. promerica.json)
-│   ├── protocols/            # Protocolos de mensajería
-│   │   ├── base.py           # Protocolo base
-│   │   ├── registry.py       # Registro de protocolos
-│   │   └── iso8583/          # Implementación ISO 8583
-│   │       └── decoder.py
-│   ├── services/             # Servicios de aplicación
-│   │   └── session.py
-│   └── tools/                # Herramientas auxiliares
-│       ├── bitmap_view.py    # Vista del bitmap
-│       ├── dictionary.py     # Diccionario dinámico
-│       └── formatter.py      # Formato de bytes estilo Notepad++ (hex/ascii/bin/bcd)
-├── ui/                       # Interfaz gráfica
-│   ├── main_window.py        # Ventana principal
-│   ├── controller.py         # Controlador de eventos
-│   ├── styles.py             # Hoja de estilos QSS (tema oscuro)
-│   ├── dialogs.py            # Diálogos (errores, Acerca de)
-│   ├── widgets.py            # Widgets reutilizables (tarjetas, badges…)
-│   └── panels/               # Paneles de la UI
-│       └── formatter.py      # Panel de conversores/formateador
-├── plugins/                  # Carpeta para plugins
-├── history/
-│   └── history.json          # Historial persistente
-├── tests/                    # Pruebas (pytest)
-│   ├── fixtures/
-│   │   └── frames.py         # Tramas de ejemplo
-│   ├── test_api.py
-│   ├── test_converters.py
-│   ├── test_core.py
-│   ├── test_currency.py
-│   ├── test_exporter.py
-│   ├── test_formatter.py
-│   ├── test_history.py
-│   ├── test_interpretation.py
-│   ├── test_model.py
-│   ├── test_offsets.py
-│   ├── test_profiles.py
-│   ├── test_promerica.py
-│   ├── test_transaction_summary.py
-│   └── test_validation.py
-└── dist/                     # Ejecutable generado
-    └── ISO8583 Analyzer.exe
-```
-
-## Generar ejecutable (.exe) con PyInstaller
+El proyecto incluye una especificación de PyInstaller lista para usar:
 
 ```bash
-pip install -r requirements.txt
 python -m PyInstaller ISO8583_Analyzer.spec --noconfirm --clean
 ```
 
-El ejecutable se genera en `dist/ISO8583 Analyzer.exe` (ventana sin consola,
-con icono y recursos `assets/` y `history/` incluidos).
+El resultado es un único archivo:
 
-Alternativa manual:
-
-```bash
-pyinstaller --noconfirm --windowed --onefile --name "ISO8583 Analyzer" ^
-  --icon assets/app_icon.png --add-data "assets;assets" ^
-  --add-data "history;history" --hidden-import qdarktheme app.py
+```text
+dist/ISO8583 Analyzer.exe
 ```
 
-> En Linux/macOS reemplace `;` por `:` en `--add-data`.
+La especificación incluye los iconos, perfiles, datos de referencia, `fields.json` y `currencies.json`. El historial y los plugins no se empaquetan: se generan o agregan en tiempo de ejecución.
+
+---
 
 ## Pruebas
 
 ```bash
-python -m pytest
+python -m pytest -q
 ```
 
-## Hoja de ruta (futuras versiones)
+El proyecto cuenta actualmente con **325 pruebas automatizadas** que cubren parser, validaciones, perfiles, EMV, conversores, exportación, interfaz y tramas reales.
+
+---
+
+## Estructura del proyecto
+
+```text
+ISO8583-Analyzer/
+├── app.py                     # Punto de entrada (tema, icono y ventana)
+├── main.py                    # Acceso directo para desarrollo
+├── core/                      # Motor de análisis, sin dependencias de UI
+│   ├── api.py                 # API pública
+│   ├── parser.py              # Parser ISO 8583
+│   ├── delimited_fields.py    # Desglose de DE60/DE61/DE63
+│   ├── frame_prep.py          # Preparador de tramas
+│   ├── emv.py                 # Decodificador EMV / BER-TLV
+│   ├── validation/            # Reglas y motor de validación
+│   ├── protocols/iso8583/     # Implementación del protocolo
+│   ├── profiles/specs/        # Perfiles por entidad (JSON)
+│   └── reference/data/        # Campos, MTI, monedas y códigos
+├── ui/                        # Interfaz gráfica (PySide6)
+│   ├── main_window.py
+│   ├── widgets.py
+│   ├── styles.py
+│   └── panels/
+├── tests/                     # Pruebas con pytest
+├── assets/                    # Iconos
+├── fields.json                # Diccionario de Data Elements
+├── currencies.json            # Monedas ISO 4217
+├── ISO8583_Analyzer.spec      # Configuración de PyInstaller
+└── requirements.txt
+```
+
+Directorios generados en tiempo de ejecución: `history/` (historial local) y `dist/` (ejecutable).
+
+---
+
+## Personalización
+
+- **Campos:** edita `fields.json` para ajustar nombres, descripciones y categorías de los Data Elements.
+- **Monedas:** edita `currencies.json` para códigos ISO 4217 y minor units.
+- **Perfiles:** agrega especificaciones en `core/profiles/specs/` siguiendo el formato de `promerica.json`.
+- **Referencia:** amplía las tablas de `core/reference/data/` (MTI, códigos de respuesta, tags EMV, etc.).
+
+Reinicia la aplicación después de modificar estos archivos.
+
+---
+
+## Privacidad
+
+- El procesamiento es **100% local**.
+- La aplicación no realiza llamadas de red ni envía tramas a terceros.
+- El historial se guarda en `history/history.json`, junto al ejecutable o al proyecto.
+- Puedes borrar ese archivo o usar **Limpiar historial** dentro de la aplicación.
+
+---
+
+## Hoja de ruta
 
 - Comparador de dos tramas ISO 8583.
-- Editor / constructor visual de mensajes.
-- Visualizador gráfico del Bitmap.
-- Soporte para múltiples variantes de ISO 8583.
-- Configuración mediante archivos JSON.
-- Plugins para nuevos protocolos y campos personalizados.
+- Constructor visual de mensajes.
+- Visualizador gráfico del bitmap.
 - Exportación a Excel y PDF.
-- Integración con capturas de red y archivos de logs.
+- Integración con capturas de red y archivos de log.
+- Soporte para nuevas variantes y perfiles ISO 8583.
+
+---
+
+## Autor
+
+Desarrollado por **Keiner García** ([@keinergarcia](https://github.com/keinergarcia)), también conocido como **el Chivalez**.
+
+Repositorio: [github.com/keinergarcia/ISO8583-Analyzer](https://github.com/keinergarcia/ISO8583-Analyzer)
