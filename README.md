@@ -13,9 +13,11 @@ Todo el análisis se realiza localmente: la aplicación no envía las tramas a n
 
 ## Descarga
 
-| Plataforma | Archivo |
+| Plataforma | Descarga |
 |---|---|
-| Windows 10/11 (64-bit) | [ISO8583 Analyzer.exe](https://github.com/keinergarcia/ISO8583-Analyzer/raw/master/dist/ISO8583%20Analyzer.exe) |
+| Windows 10/11 (64-bit) | [ISO8583 Analyzer.exe](https://github.com/keinergarcia/ISO8583-Analyzer/releases/download/v1.0.0/ISO8583.Analyzer.exe) |
+
+**Última versión:** [v1.0.0](https://github.com/keinergarcia/ISO8583-Analyzer/releases/tag/v1.0.0)
 
 No requiere instalación. Descarga el ejecutable y ábrelo. La aplicación crea su historial en una carpeta `history/` junto al `.exe`.
 
