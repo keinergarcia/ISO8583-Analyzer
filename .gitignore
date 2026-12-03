@@ -12,7 +12,12 @@ env/
 # Artefactos de PyInstaller
 build/
 dist/
+build_entrega/
+dist_entrega/
 plugins/
+
+# Datos locales del usuario
+history/
 
 # Archivos de registro temporales
 *.log

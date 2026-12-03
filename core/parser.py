@@ -34,6 +34,8 @@ class ParseError(Exception):
 
 @dataclass
 class ParseOptions:
+    has_length_field: bool = True
+    length_field_bytes: int = 2
     has_tpdu: bool = True
     tpdu_length_bytes: int = 5
     numeric_encoding: str = "auto"  # auto | bcd | ascii | hybrid
@@ -512,8 +514,9 @@ def _build_field(fdef, length_digits, value, raw, start):
 # ---------------------------------------------------------------------------
 
 def _default_offset(opts):
-    """Offset por defecto: 2 bytes de longitud + TPDU (si la hay)."""
-    return 2 + (opts.tpdu_length_bytes if opts.has_tpdu else 0)
+    """Offset por defecto: longitud (si existe) + TPDU (si la hay)."""
+    length_bytes = opts.length_field_bytes if opts.has_length_field else 0
+    return length_bytes + (opts.tpdu_length_bytes if opts.has_tpdu else 0)
 
 
 def _find_mti_offset(clean, opts, encoding="bcd"):
@@ -594,22 +597,34 @@ def _headers_at(clean, off, opts, errors=None, debug=None):
     total_hex = len(clean)
     mti_hex_start = off * 2
 
-    # --- Longitud (campo binario de 2 bytes al inicio, si hay espacio) ---
+    tpdu_len = opts.tpdu_length_bytes if opts.has_tpdu else 0
+    length_bytes = opts.length_field_bytes
+
+    # El campo de longitud solo existe si el offset resuelto deja espacio
+    # para él ANTES del TPDU. Así una trama sin longitud (p. ej. una respuesta
+    # que empieza directamente con el TPDU) no confunde el TPDU con la
+    # longitud. Los perfiles también pueden desactivar el campo explícitamente.
+    has_length = (opts.has_length_field and length_bytes > 0
+                  and off >= tpdu_len + length_bytes)
+
+    # --- Longitud (campo binario big-endian al inicio, si existe) ---
     length_hex = ""
     length_value = 0
     declared_hex = 0
-    if off >= 2 and total_hex >= 4:
-        cand = clean[0:4]
+    if has_length and total_hex >= length_bytes * 2:
+        cand = clean[0:length_bytes * 2]
         if is_hex_text(cand):
             length_hex = cand
             length_value = int(length_hex, 16)
             declared_hex = length_value * 2
 
-    # --- TPDU (5 bytes justo después del campo de longitud, si hay espacio) ---
+    # --- TPDU (justo después del campo de longitud, o al inicio si no hay) ---
     tpdu = None
     tpdu_hex = ""
-    if opts.has_tpdu and off >= 2 + opts.tpdu_length_bytes and total_hex >= (2 + opts.tpdu_length_bytes) * 2:
-        cand = clean[4:(2 + opts.tpdu_length_bytes) * 2]
+    tpdu_start = length_bytes if has_length else 0
+    if (opts.has_tpdu and off >= tpdu_start + tpdu_len
+            and total_hex >= (tpdu_start + tpdu_len) * 2):
+        cand = clean[tpdu_start * 2:(tpdu_start + tpdu_len) * 2]
         if is_hex_text(cand):
             tpdu_hex = cand
             tpdu = decode_tpdu(tpdu_hex)
@@ -672,7 +687,7 @@ def _headers_at(clean, off, opts, errors=None, debug=None):
         "primary": primary,
         "secondary": secondary,
         "pos": pos,
-        "data_start_hex": 4 if length_hex else 0,
+        "data_start_hex": length_bytes * 2 if (has_length and length_hex) else 0,
     }
 
 
@@ -696,6 +711,79 @@ def _parse_headers(clean, opts, errors, encoding="bcd"):
 # ---------------------------------------------------------------------------
 # Lectura de campos según el bitmap
 # ---------------------------------------------------------------------------
+
+def _try_reinterpret_variable_prefix(clean, fields, pos, field_defs, issues, debug=None):
+    """Corrige el prefijo de longitud del ÚLTIMO campo cuando quedan bytes.
+
+    Algunas redes reales escriben el prefijo de longitud de un campo variable
+    como un entero binario big-endian (p. ej. 0x0085 = 133) en lugar de BCD de
+    4 dígitos (85). Si el prefijo interpretado como binario coincide
+    exactamente con la longitud ya leída más los bytes que quedaron sin
+    consumir, y el contenido completo es texto imprimible, se relee el campo
+    con la longitud binaria. Así no se reporta como "datos sin analizar" lo
+    que en realidad es la continuación del mismo campo.
+
+    La corrección es conservadora: solo aplica al último campo del bitmap, a
+    campos no numéricos, y exige coincidencia exacta de longitud y contenido
+    imprimible. Devuelve la nueva posición (sin cambios si no aplica).
+    """
+    if not fields or pos >= len(clean):
+        return pos
+    last = fields[-1]
+    if last.has_error or last.length_type == "fixed":
+        return pos
+    fdef = (field_defs or DATA_ELEMENTS).get(last.number)
+    if fdef is None or fdef.is_numeric or fdef.ftype == "z":
+        return pos
+
+    prefix_chars = (pos - last.offset_hex) - len(last.raw_hex)
+    if prefix_chars <= 0 or prefix_chars % 2:
+        return pos
+    prefix_hex = clean[last.offset_hex:last.offset_hex + prefix_chars]
+    if len(prefix_hex) != prefix_chars or not is_hex_text(prefix_hex):
+        return pos
+
+    leftover_bytes = (len(clean) - pos) // 2
+    current = last.length_digits
+    try:
+        alt = int(prefix_hex, 16)
+    except ValueError:
+        return pos
+    if alt <= current or alt != current + leftover_bytes or alt > fdef.length:
+        return pos
+
+    data_start = last.offset_hex + prefix_chars
+    raw = clean[data_start:data_start + alt * 2]
+    if len(raw) != alt * 2:
+        return pos
+    try:
+        payload = bytes.fromhex(raw)
+    except ValueError:
+        return pos
+    printable = sum(1 for b in payload if 0x20 <= b <= 0x7E)
+    if not payload or printable / len(payload) < 0.95:
+        return pos
+
+    new_field = _build_field(fdef, alt, _hex_to_text(raw, fdef.ftype), raw,
+                             last.offset_hex)
+    new_field.note = (
+        f"Prefijo {last.length_type.upper()} reinterpretado como binario "
+        f"big-endian: 0x{alt:04X} = {alt} bytes. El prefijo BCD ({current}) "
+        f"dejaba {leftover_bytes} bytes del campo sin consumir."
+    )
+    fields[-1] = new_field
+    issues.append(
+        f"DE{last.number}: el prefijo de longitud se interpretó como binario "
+        f"big-endian (0x{alt:04X} = {alt} bytes) porque el valor BCD "
+        f"({current}) dejaba {leftover_bytes} bytes sin consumir."
+    )
+    if debug is not None:
+        debug.append(
+            f"DE{last.number}: prefijo reinterpretado (binario 0x{alt:04X} = "
+            f"{alt}); bytes consumidos {alt}, bytes restantes 0"
+        )
+    return data_start + alt * 2
+
 
 def _read_fields_hex(clean, headers, encoding, issues, errors, debug=None,
                      llvar_bytes=1, lllvar_bytes=2, field_defs=None, lllvar_4digit=False,
@@ -777,6 +865,8 @@ def _read_fields_hex(clean, headers, encoding, issues, errors, debug=None,
             )
             if field.note:
                 debug.append(f"  DE{number} nota: {field.note}")
+    pos = _try_reinterpret_variable_prefix(clean, fields, pos, field_defs,
+                                           issues, debug)
     return fields, pos, active
 
 
@@ -791,16 +881,24 @@ GZIP_MAGIC_BYTES = 3
 def _detect_trailing_payload(clean, fields, data_start_hex, consumed_hex):
     """Detecta un payload encapsulado que continúa tras el último campo.
 
-    Solo aplica cuando el último campo parseado es DE64 (binario fixed de
-    8 bytes, sin error) y dentro de él aparece la estructura:
+    Aplica cuando el último campo parseado es DE64 (fixed de 8 bytes, sin
+    error) y dentro de él aparece la estructura:
 
-        [2 bytes prefijo de longitud big-endian] [1F 8B 08 ... GZIP]
+        [2 bytes prefijo de longitud big-endian] [datos del payload]
 
     El payload declarado por el prefijo comienza en el byte 2 del campo
-    (offset_hex = campo.offset_hex + 4). Devuelve un TrailingPayload en
-    estados "confirmed" (magic + longitud exacta + descompresión OK) o
-    "possible" (indicios presentes pero sin verificación concluyente), o None
-    si no hay evidencia. NUNCA consume bytes: solo describe lo que ya hay.
+    (offset_hex = campo.offset_hex + 4) y puede continuar después del campo.
+    Se reconocen dos variantes:
+
+    - GZIP (magic 1F 8B 08): se valida descomprimiéndolo.
+    - Texto/binario propietario (p. ej. un identificador de aplicación): se
+      valida cuando el prefijo coincide exactamente con los bytes disponibles
+      y el contenido es texto imprimible.
+
+    Devuelve un TrailingPayload en estado "confirmed" (longitud exacta y
+    validación correcta) o "possible" (indicios GZIP sin verificación
+    concluyente), o None si no hay evidencia. NUNCA consume bytes: solo
+    describe lo que ya hay.
     """
     total_hex = len(clean)
     remaining_hex = total_hex - data_start_hex - consumed_hex
@@ -813,8 +911,6 @@ def _detect_trailing_payload(clean, fields, data_start_hex, consumed_hex):
         return None
 
     raw = last.raw_hex.upper()
-    if raw[4:4 + len(GZIP_MAGIC)] != GZIP_MAGIC:
-        return None
     try:
         plen = int(raw[0:4], 16)
     except ValueError:
@@ -829,30 +925,53 @@ def _detect_trailing_payload(clean, fields, data_start_hex, consumed_hex):
 
     declared_hex_len = plen * 2
     attempt = payload_hex[:declared_hex_len] if plen <= available else payload_hex
+
+    is_gzip = attempt.startswith(GZIP_MAGIC)
     decompressed_length = None
     preview = ""
     decompress_error = ""
-    try:
-        out = gzip.decompress(bytes.fromhex(attempt))
-        decompressed_length = len(out)
-        preview = "".join(
-            chr(b) if 0x20 <= b <= 0x7E else "." for b in out[:160]
-        )
-    except Exception as exc:  # BadGzipFile / EOFError / zlib.error
-        decompress_error = str(exc) or type(exc).__name__
+    if is_gzip:
+        try:
+            out = gzip.decompress(bytes.fromhex(attempt))
+            decompressed_length = len(out)
+            preview = "".join(
+                chr(b) if 0x20 <= b <= 0x7E else "." for b in out[:160]
+            )
+        except Exception as exc:  # BadGzipFile / EOFError / zlib.error
+            decompress_error = str(exc) or type(exc).__name__
 
-    if decompressed_length is not None and plen == available:
-        status, kind = "confirmed", "gzip"
-        reason = ""
-    else:
-        status, kind = "possible", "possible_gzip"
-        if decompressed_length is None:
-            reason = (f"el prefijo declara {plen} bytes y hay {available} "
-                      f"disponibles; el stream GZIP no pudo descomprimirse"
-                      + (f" ({decompress_error})" if decompress_error else "") + ".")
+    if is_gzip:
+        if decompressed_length is not None and plen == available:
+            status, kind = "confirmed", "gzip"
+            reason = ""
         else:
-            reason = (f"el prefijo declara {plen} bytes pero solo hay {available} "
-                      f"disponibles.")
+            status, kind = "possible", "possible_gzip"
+            if decompressed_length is None:
+                reason = (f"el prefijo declara {plen} bytes y hay {available} "
+                          f"disponibles; el stream GZIP no pudo descomprimirse"
+                          + (f" ({decompress_error})" if decompress_error else "") + ".")
+            else:
+                reason = (f"el prefijo declara {plen} bytes pero solo hay {available} "
+                          f"disponibles.")
+    else:
+        # Payload propietario no comprimido. Solo se confirma con coincidencia
+        # exacta de longitud y contenido imprimible; así no se confunden datos
+        # sobrantes arbitrarios con una extensión del campo.
+        if plen != available:
+            return None
+        try:
+            payload = bytes.fromhex(attempt)
+        except ValueError:
+            return None
+        printable = sum(1 for b in payload if 0x20 <= b <= 0x7E)
+        if not payload or printable / len(payload) < 0.95:
+            return None
+        status, kind = "confirmed", "text"
+        reason = ""
+        preview = "".join(
+            chr(b) if 0x20 <= b <= 0x7E else "." for b in payload
+        )
+
     return TrailingPayload(
         kind=kind,
         declared_length=plen,
@@ -890,15 +1009,31 @@ def _assemble(clean, encoding, headers, fields, issues, consumed_hex, mti_offset
                 f"no coincide con el contenido de la trama "
                 f"({total_after_start // 2} bytes = {total_after_start} hex)."
             )
+        if payload.kind == "gzip":
+            detail = (f"y stream GZIP ({GZIP_MAGIC}) desde el byte 2 del campo. "
+                      f"El payload fue descomprimido correctamente "
+                      f"({payload.decompressed_length} bytes)")
+        elif payload.kind == "text":
+            detail = (f"y contenido de texto desde el byte 2 del campo. El "
+                      f"contenido coincide exactamente con los "
+                      f"{payload.declared_length} bytes declarados")
+        else:
+            detail = (f"y contenido binario desde el byte 2 del campo. El "
+                      f"contenido coincide exactamente con los "
+                      f"{payload.declared_length} bytes declarados")
         warnings.append(
             f"Se detectó un payload propietario encapsulado tras DE64: prefijo de "
             f"longitud 0x{payload.declared_length:04X} = {payload.declared_length} bytes "
-            f"y stream GZIP ({GZIP_MAGIC}) desde el byte 2 del campo. El payload de "
-            f"{payload.declared_length} bytes (6 dentro del campo + "
-            f"{remaining // 2} posteriores) fue descomprimido correctamente "
-            f"({payload.decompressed_length} bytes). Todos los bytes de la trama "
-            f"quedan explicados."
+            f"{detail}. El payload de {payload.declared_length} bytes "
+            f"(6 dentro del campo + {remaining // 2} posteriores) queda explicado; "
+            f"todos los bytes de la trama están contabilizados."
         )
+        if fields and not fields[-1].note:
+            fields[-1].note = (
+                f"Contiene el prefijo de longitud 0x{payload.declared_length:04X} "
+                f"({payload.declared_length} bytes) del payload posterior "
+                f"({payload.kind})."
+            )
     else:
         if declared and consumed_hex != declared:
             warnings.append(
@@ -1052,7 +1187,7 @@ def _score_offset_ascii(text, off, opts):
             return 0, False
         pos += 16
     score = 100 + 50 + (10 if secondary else 0)
-    if len(text) >= 4 and text[0:4].isdigit():
+    if opts.has_length_field and len(text) >= 4 and text[0:4].isdigit():
         try:
             declared = int(text[0:4]) * 2
             if abs(declared - (len(text) - 4)) <= 4:
@@ -1074,7 +1209,8 @@ def _score_offset_ascii(text, off, opts):
 
 
 def _default_offset_ascii(opts):
-    return 4 + (opts.tpdu_length_bytes * 2 if opts.has_tpdu else 0)
+    length_chars = (opts.length_field_bytes * 2) if opts.has_length_field else 0
+    return length_chars + (opts.tpdu_length_bytes * 2 if opts.has_tpdu else 0)
 
 
 def _parse_ascii(clean, opts):
@@ -1097,21 +1233,31 @@ def _parse_ascii(clean, opts):
             raise ParseError(f"Caracteres no permitidos en la trama: {bad}")
         raise ParseError("No se pudo localizar un MTI válido en la trama.")
 
-    try:
-        length_value = int(text[0:4])
-    except ValueError:
+    tpdu_chars = (opts.tpdu_length_bytes * 2) if opts.has_tpdu else 0
+    length_chars = (opts.length_field_bytes * 2) if opts.length_field_bytes else 0
+    has_length = (opts.has_length_field and length_chars > 0
+                  and off >= tpdu_chars + length_chars)
+
+    if has_length:
+        try:
+            length_value = int(text[0:length_chars])
+        except ValueError:
+            length_value = 0
+            issues.append(
+                f"Prefijo de longitud no numérico ({text[0:length_chars]!r}): "
+                f"no se puede validar la longitud."
+            )
+    else:
         length_value = 0
-        issues.append(
-            f"Prefijo de longitud no numérico ({text[0:4]!r}): no se puede validar la longitud."
-        )
     declared_hex = length_value * 2
 
     # Longitud + TPDU + header propietario hasta el MTI
-    length_hex = text[0:4] if off >= 4 else ""
+    length_hex = text[0:length_chars] if has_length else ""
     tpdu = None
     tpdu_hex = ""
-    if opts.has_tpdu and off >= 4 + opts.tpdu_length_bytes * 2:
-        tpdu_hex = text[4:4 + opts.tpdu_length_bytes * 2]
+    tpdu_start = length_chars if has_length else 0
+    if opts.has_tpdu and off >= tpdu_start + tpdu_chars:
+        tpdu_hex = text[tpdu_start:tpdu_start + tpdu_chars]
         tpdu = decode_tpdu(tpdu_hex)
     header_hex = text[0:off]
 

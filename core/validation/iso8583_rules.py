@@ -208,13 +208,24 @@ def check_trailing_data(result, add: Adder):
         return
     payload = getattr(result, "trailing_payload", None)
     if payload is not None and payload.status == "confirmed":
+        if payload.kind == "gzip":
+            detail = "validado por descompresión GZIP"
+            value = (f"Payload posterior: gzip, {payload.declared_length} "
+                     f"bytes declarados, {payload.decompressed_length} bytes "
+                     f"descomprimidos")
+        elif payload.kind == "text":
+            detail = "validado por longitud exacta y contenido de texto"
+            value = (f"Payload posterior: text, {payload.declared_length} "
+                     f"bytes declarados, contenido: {payload.preview}")
+        else:
+            detail = "validado por longitud exacta"
+            value = (f"Payload posterior: {payload.kind}, "
+                     f"{payload.declared_length} bytes declarados")
         add("INFO", "TRAILING_DATA_EXPLAINED",
             "Los bytes posteriores al último campo pertenecen a un payload "
-            "propietario detectado en DE64 y validado por descompresión GZIP.",
+            f"propietario detectado en DE64 y {detail}.",
             "FRAME",
-            value=f"Payload posterior: {payload.kind}, {payload.declared_length} "
-                  f"bytes declarados, {payload.decompressed_length} bytes "
-                  f"descomprimidos",
+            value=value,
             rule="TRAILING_DATA")
         return
     remaining_bytes = remaining_hex // 2

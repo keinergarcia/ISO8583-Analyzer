@@ -3,8 +3,8 @@
 
 import time
 
-from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtGui import QIcon, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 
 from core import api, converters
 from core.currency import detector as currency_detector
+from core.delimited_fields import split_field
 from core.emv import enrich_result_emv
 from core.exporter import result_to_json, result_to_text
 from core.field_interpreter import interpret, interpret_data
@@ -102,6 +103,26 @@ CONVERSIONS = [
 ]
 
 
+class FrameTextEdit(QTextEdit):
+    """Editor de trama que organiza automáticamente el HEX pegado.
+
+    Al pegar una trama HEX válida (con o sin espacios/saltos de línea) la
+    reescribe en líneas de 16 bytes. Si el texto pegado no es HEX válido
+    (por ejemplo, un hexdump con offsets o texto normal), se pega tal cual
+    para no perder información; para esos casos existe la pestaña
+    «Preparador».
+    """
+
+    def insertFromMimeData(self, source):
+        text = source.text()
+        if text:
+            organized, error = organize_hex(text)
+            if not error:
+                self.insertPlainText(organized)
+                return
+        super().insertFromMimeData(source)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, icon_path=None):
         super().__init__()
@@ -136,9 +157,13 @@ class MainWindow(QMainWindow):
         main.addWidget(self._build_header())
 
         splitter = QSplitter(Qt.Horizontal)
-        splitter.addWidget(self._build_input_panel())
+        input_panel = self._build_input_panel()
+        input_panel.setMinimumWidth(400)
+        input_panel.setMaximumWidth(560)
+        splitter.addWidget(input_panel)
         splitter.addWidget(self._build_results_panel())
-        splitter.setSizes([440, 840])
+        splitter.setSizes([500, 820])
+        splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         main.addWidget(splitter, 1)
 
@@ -183,11 +208,12 @@ class MainWindow(QMainWindow):
         title.setObjectName("panelTitle")
         lay.addWidget(title)
 
-        self.input_edit = QTextEdit()
+        self.input_edit = FrameTextEdit()
         self.input_edit.setObjectName("inputEdit")
         self.input_edit.setAcceptRichText(False)
         self.input_edit.setPlaceholderText(
-            "Pegue aquí la trama ISO 8583 en hexadecimal…\n\nEj.: 0064608000000108102020000002800010…"
+            "Pegue aquí la trama ISO 8583 en hexadecimal…\n\n"
+            "El HEX se organiza automáticamente en líneas de 16 bytes."
         )
         lay.addWidget(self.input_edit, 1)
 
@@ -196,18 +222,12 @@ class MainWindow(QMainWindow):
         self.btn_analyze = QPushButton("▶  Analizar")
         self.btn_analyze.setObjectName("bigButton")
         self.btn_analyze.setMinimumHeight(46)
-        self.btn_organize = QPushButton("Organizar trama")
-        self.btn_organize.setObjectName("ghostButton")
-        self.btn_organize.setToolTip(
-            "Organiza visualmente la trama HEX en líneas de 16 bytes, "
-            "sin analizarla ni modificar los datos."
-        )
         self.btn_paste = QPushButton("Pegar")
         self.btn_paste.setObjectName("ghostButton")
-        self.btn_clear = QPushButton("Limpiar")
+        self.btn_clear = QPushButton("Limpiar todo")
         self.btn_clear.setObjectName("ghostButton")
+        self.btn_clear.setToolTip("Limpia la trama de entrada y la decodificación mostrada")
         btn_row.addWidget(self.btn_analyze, 2)
-        btn_row.addWidget(self.btn_organize)
         btn_row.addWidget(self.btn_paste)
         btn_row.addWidget(self.btn_clear)
         lay.addLayout(btn_row)
@@ -307,11 +327,12 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._build_history_tab(), "Historial")
         self.tabs.addTab(self._build_converters_tab(), "Conversores")
         self.tabs.addTab(FormatterPanel(), "Formato")
-        self.reference_panel = ReferenceCenterPanel()
-        self.tabs.addTab(self.reference_panel, "Referencia")
 
         self.frame_prep_panel = FramePrepPanel()
         self.tabs.addTab(self.frame_prep_panel, "Preparador")
+
+        self.reference_panel = ReferenceCenterPanel()
+        self.tabs.addTab(self.reference_panel, "Referencia")
 
         lay.addWidget(self.tabs)
         return panel
@@ -334,8 +355,9 @@ class MainWindow(QMainWindow):
         self.btn_translate.setObjectName("toggleButton")
         self.btn_translate.setCheckable(True)
         self.btn_translate.setToolTip("Mostrar los nombres de los campos en español")
-        self.btn_clear_results = QPushButton("Limpiar")
+        self.btn_clear_results = QPushButton("Limpiar todo")
         self.btn_clear_results.setObjectName("ghostButton")
+        self.btn_clear_results.setToolTip("Limpia la trama de entrada y la decodificación mostrada")
         for b in (self.btn_export_txt, self.btn_export_json):
             b.setObjectName("ghostButton")
         toolbar.addWidget(self.btn_export_txt)
@@ -349,6 +371,8 @@ class MainWindow(QMainWindow):
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.results_scroll = scroll
         self.results_container = QWidget()
         self.results_layout = QVBoxLayout(self.results_container)
         self.results_layout.setContentsMargins(4, 4, 4, 4)
@@ -402,8 +426,17 @@ class MainWindow(QMainWindow):
         title.setObjectName("panelTitle")
         lay.addWidget(title)
 
+        hint = QLabel(
+            "Convierta valores entre HEX, ASCII, binario, BCD y decimal. "
+            "«Intercambiar» invierte la conversión y mueve el resultado a la entrada."
+        )
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+
         sel_row = QHBoxLayout()
         sel_row.setSpacing(8)
+        sel_row.addWidget(QLabel("Conversión:"))
         self.combo_conv = QComboBox()
         for label in self._conversion_labels:
             self.combo_conv.addItem(label)
@@ -414,16 +447,18 @@ class MainWindow(QMainWindow):
         sel_row.addWidget(self.btn_convert)
         lay.addLayout(sel_row)
 
+        lay.addWidget(QLabel("Valor de entrada:"))
         self.conv_input = QLineEdit()
         self.conv_input.setPlaceholderText("Ingrese el valor de entrada…")
         lay.addWidget(self.conv_input)
 
+        lay.addWidget(QLabel("Resultado:"))
         self.conv_output = QPlainTextEdit()
         self.conv_output.setObjectName("outputEdit")
         self.conv_output.setReadOnly(True)
         self.conv_output.setPlaceholderText("Resultado…")
         self.conv_output.setMinimumHeight(120)
-        lay.addWidget(self.conv_output)
+        lay.addWidget(self.conv_output, 1)
 
         tool_row = QHBoxLayout()
         tool_row.setSpacing(8)
@@ -446,7 +481,6 @@ class MainWindow(QMainWindow):
         self.conv_status = QLabel("")
         self.conv_status.setObjectName("muted")
         lay.addWidget(self.conv_status)
-        lay.addStretch(1)
         return tab
 
     # ------------------------------------------------------------ helpers
@@ -468,9 +502,8 @@ class MainWindow(QMainWindow):
 
     def _connect(self):
         self.btn_analyze.clicked.connect(lambda: self._analyze())
-        self.btn_organize.clicked.connect(self._organize_frame)
         self.btn_paste.clicked.connect(self._paste)
-        self.btn_clear.clicked.connect(lambda: self.input_edit.clear())
+        self.btn_clear.clicked.connect(self._clear_all)
         self.btn_sample.clicked.connect(lambda: self._load_sample(build_sample_basic()))
         self.btn_sample_emv.clicked.connect(lambda: self._load_sample(build_sample_emv()))
         self.btn_about.clicked.connect(lambda: AboutDialog(self).exec())
@@ -479,7 +512,7 @@ class MainWindow(QMainWindow):
         self.btn_export_json.clicked.connect(self._export_json)
         self.btn_copy_raw.clicked.connect(self._copy_raw)
         self.btn_translate.clicked.connect(self._on_toggle_translate)
-        self.btn_clear_results.clicked.connect(self._clear_results)
+        self.btn_clear_results.clicked.connect(self._clear_all)
 
         self.history_table.itemDoubleClicked.connect(lambda _i: self._history_load())
         self.btn_history_load.clicked.connect(self._history_load)
@@ -510,6 +543,7 @@ class MainWindow(QMainWindow):
         if not clean_hex:
             return
         self.input_edit.setPlainText(clean_hex)
+        self._auto_organize_input()
         self.tabs.setCurrentIndex(0)  # pestaña "Análisis"
         self._update_status("Trama preparada y lista para analizar. Pulse Analizar.")
 
@@ -518,32 +552,45 @@ class MainWindow(QMainWindow):
         text = QApplication.clipboard().text()
         if text:
             self.input_edit.setPlainText(text)
+            self._auto_organize_input()
 
-    def _organize_frame(self):
-        """Organiza visualmente la trama pegada en líneas de 16 bytes.
+    def _auto_organize_input(self):
+        """Organiza visualmente la trama HEX del área de entrada, sin botón.
 
-        Solo inserta saltos de línea; no analiza la trama ni genera reporte.
-        Si la trama no es HEX válida o falla la verificación de integridad,
-        no modifica el contenido del usuario y muestra un error.
+        Solo inserta saltos de línea cada 16 bytes; no analiza la trama. Si el
+        contenido no es HEX válido (por ejemplo, un hexdump con offsets) se
+        deja intacto: el Preparador se encarga de esos formatos. No muestra
+        errores porque la organización es transparente para el usuario.
+
+        Devuelve ``True`` si el texto quedó organizado.
         """
-        organized, error = organize_hex(self.input_edit.toPlainText())
+        text = self.input_edit.toPlainText()
+        organized, error = organize_hex(text)
         if error:
-            self._update_status("Organizar trama: no se modificó el contenido.")
-            show_error(self, error, "Organizar trama")
-            return
-        self.input_edit.setPlainText(organized)
-        hex_len = len(organized.replace("\n", ""))
-        self._update_status(
-            f"Trama organizada · {hex_len // 2} bytes · 16 bytes por línea · "
-            f"{organized.count(chr(10)) + 1} líneas."
-        )
+            return False
+        if organized != text:
+            self.input_edit.setPlainText(organized)
+            hex_len = len(organized.replace("\n", ""))
+            self._update_status(
+                f"Trama organizada · {hex_len // 2} bytes · 16 bytes por línea · "
+                f"{organized.count(chr(10)) + 1} líneas."
+            )
+        # Ya organizada o recién reformateada: el cursor queda al final.
+        self.input_edit.moveCursor(QTextCursor.End)
+        return True
 
     def _load_sample(self, raw):
         self.input_edit.setPlainText(raw)
+        self._auto_organize_input()
         self._analyze(raw)
 
     def _analyze(self, raw=None):
-        text = self.input_edit.toPlainText() if not isinstance(raw, str) else raw
+        if raw is None:
+            # Sin botón: al analizar, la trama se organiza sola si es HEX válido.
+            self._auto_organize_input()
+            text = self.input_edit.toPlainText()
+        else:
+            text = raw
         mti_offset = None
         if self.combo_mti_mode.currentData() == "manual":
             mti_offset = self.spin_mti_offset.value()
@@ -634,7 +681,19 @@ class MainWindow(QMainWindow):
         self._clear_layout(self.results_layout)
         self.results_layout.addStretch(1)
         self._current = None
+        if getattr(self, "results_container", None) is not None:
+            self._refresh_results_height()
         self._update_status("Resultados limpiados.")
+
+    def _clear_all(self):
+        """Limpia la trama de entrada y la decodificación mostrada.
+
+        Ambos botones «Limpiar todo» (panel de entrada y barra de análisis)
+        comparten esta acción para que no queden datos de una trama anterior.
+        """
+        self.input_edit.clear()
+        self._clear_results()
+        self._update_status("Trama y resultados limpiados.")
 
     def _on_profile_change(self):
         self.controller.set_profile(self.combo_profile.currentData())
@@ -649,15 +708,40 @@ class MainWindow(QMainWindow):
         )
 
     def _build_results(self, result):
+        self._current = result
         self._clear_layout(self.results_layout)
 
         # Longitud
         card = Card()
         card.layout.addWidget(SectionTitle("Longitud"))
-        row, _ = self._kv(card, "Hex", result.length_hex)
-        row, _ = self._kv(card, "Decimal", f"{result.length_value} bytes")
-        ok = result.declared_hex == 0 or result.consumed_hex == result.declared_hex
-        status = "✓ Consistente con el contenido" if ok else "⚠ No coincide con el contenido"
+        self._kv(card, "Hex", result.length_hex)
+        self._kv(card, "Decimal", f"{result.length_value} bytes")
+        consumed_bytes = result.consumed_hex // 2
+        declared_bytes = (result.declared_hex // 2
+                          if result.declared_hex else result.length_value)
+        trailing_bytes = 0
+        if result.trailing_payload is not None and declared_bytes:
+            # El payload puede empezar dentro del último campo (p. ej. DE64) y
+            # continuar después; el parser consume los campos y deja fuera solo
+            # la parte posterior. Se contabiliza para no mostrar un falso error.
+            trailing_bytes = max(0, declared_bytes - consumed_bytes)
+        self._kv(card, "Campos consumidos", f"{consumed_bytes} bytes")
+        if trailing_bytes:
+            self._kv(card, "Bytes posteriores", f"{trailing_bytes} bytes")
+            self._kv(card, "Total", f"{consumed_bytes + trailing_bytes} bytes")
+        ok = (declared_bytes == 0
+              or consumed_bytes == declared_bytes
+              or consumed_bytes + trailing_bytes == declared_bytes)
+        if ok:
+            if trailing_bytes:
+                status = (
+                    "✓ Longitud consistente: incluye "
+                    f"{trailing_bytes} bytes posteriores"
+                )
+            else:
+                status = "✓ Consistente con el contenido"
+        else:
+            status = "⚠ No coincide con el contenido"
         card.layout.addWidget(make_badge(status, "green" if ok else "warn"))
         self.results_layout.addWidget(card)
 
@@ -716,67 +800,71 @@ class MainWindow(QMainWindow):
         self._kv(card, "Bits", f"{len(result.active_fields)} campos activos")
         self.results_layout.addWidget(card)
 
-        # Campos activos
+        # Campos activos (chips en cuadrícula para no desbordar el ancho)
         card = Card()
         card.layout.addWidget(SectionTitle("Campos activos"))
-        chips = QHBoxLayout()
-        chips.setSpacing(6)
-        chips.setAlignment(Qt.AlignLeft)
+        chips_host = QWidget()
+        chips = QGridLayout(chips_host)
+        chips.setContentsMargins(0, 0, 0, 0)
+        chips.setHorizontalSpacing(6)
+        chips.setVerticalSpacing(6)
+        column = 0
+        row = 0
         for n in result.active_fields:
             if n == 1:
                 continue
-            chips.addWidget(make_badge(f"✓ DE{n}", "green"))
-        card.layout.addLayout(chips)
+            chips.addWidget(make_badge(f"✓ DE{n}", "green"), row, column)
+            column += 1
+            if column >= 8:
+                column = 0
+                row += 1
+        card.layout.addWidget(chips_host)
         self.results_layout.addWidget(card)
 
-        # Resumen de transacción
+        # Resumen de transacción: solo se muestra si hay información real.
         summary = TransactionSummary(result)
-        card = Card()
-        card.layout.addWidget(SectionTitle("Resumen de Transacción"))
         amt = summary.amount()
-        if amt["available"]:
-            self._kv(card, "Monto de la transacción", amt["formatted"], mono=False)
-            self._kv(card, "Monto bruto DE4", amt["raw"])
-        elif amt["present"]:
-            self._kv(card, "Monto bruto", amt["raw"])
-            self._kv(card, "Monto interpretado", "No disponible", mono=False)
-            self._kv(card, "Motivo", amt["reason"], mono=False)
-        else:
-            self._kv(card, "Monto", "No disponible", mono=False)
-            self._kv(card, "Motivo", amt["reason"], mono=False)
         cur = summary.currency()
-        if cur["detected"]:
-            self._kv(card, "Moneda", cur["currency"], mono=False)
-            self._kv(card, "Código ISO", cur["code"])
-            self._kv(card, "Fuente de moneda", cur["source"], mono=False)
-            if cur["name"]:
-                self._kv(card, "Descripción", cur["name"], mono=False)
-            if cur["minor_units"] is not None:
-                self._kv(card, "Minor units", str(cur["minor_units"]))
-            if cur["mismatch"]:
-                card.layout.addWidget(make_badge("⚠ Advertencia de moneda", "warn"))
-                self._kv(card, "Estado", "Los códigos de moneda no coinciden", mono=False)
-        else:
-            self._kv(card, "Moneda", "No detectada", mono=False)
         tm = summary.time()
-        if tm["valid"]:
-            self._kv(card, "Hora de la transacción", tm["formatted"])
-            self._kv(card, "DE12", tm["raw"])
-        elif tm["present"]:
-            self._kv(card, "Hora", "Valor inválido", mono=False)
-        else:
-            self._kv(card, "Hora", "No disponible", mono=False)
-            self._kv(card, "Motivo", tm["reason"], mono=False)
         dt = summary.date()
-        if dt["valid"]:
-            self._kv(card, "Fecha de la transacción", dt["formatted"])
-            self._kv(card, "DE13", dt["raw"])
-        elif dt["present"]:
-            self._kv(card, "Fecha", "Valor inválido", mono=False)
-        else:
-            self._kv(card, "Fecha", "No disponible", mono=False)
-            self._kv(card, "Motivo", dt["reason"], mono=False)
-        self.results_layout.addWidget(card)
+        has_summary = (
+            amt["present"] or cur["detected"] or tm["present"] or dt["present"]
+        )
+        if has_summary:
+            card = Card()
+            card.layout.addWidget(SectionTitle("Resumen de Transacción"))
+            if amt["available"]:
+                self._kv(card, "Monto de la transacción", amt["formatted"], mono=False)
+                self._kv(card, "Monto bruto DE4", amt["raw"])
+            elif amt["present"]:
+                self._kv(card, "Monto bruto", amt["raw"])
+                self._kv(card, "Monto interpretado", "No disponible", mono=False)
+                self._kv(card, "Motivo", amt["reason"], mono=False)
+            if cur["detected"]:
+                self._kv(card, "Moneda", cur["currency"], mono=False)
+                self._kv(card, "Código ISO", cur["code"])
+                self._kv(card, "Fuente de moneda", cur["source"], mono=False)
+                if cur["name"]:
+                    self._kv(card, "Descripción", cur["name"], mono=False)
+                if cur["minor_units"] is not None:
+                    self._kv(card, "Minor units", str(cur["minor_units"]))
+                if cur["mismatch"]:
+                    card.layout.addWidget(make_badge("⚠ Advertencia de moneda", "warn"))
+                    self._kv(card, "Estado", "Los códigos de moneda no coinciden",
+                             mono=False)
+            elif amt["present"]:
+                self._kv(card, "Moneda", "No detectada", mono=False)
+            if tm["valid"]:
+                self._kv(card, "Hora de la transacción", tm["formatted"])
+                self._kv(card, "DE12", tm["raw"])
+            elif tm["present"]:
+                self._kv(card, "Hora", "Valor inválido", mono=False)
+            if dt["valid"]:
+                self._kv(card, "Fecha de la transacción", dt["formatted"])
+                self._kv(card, "DE13", dt["raw"])
+            elif dt["present"]:
+                self._kv(card, "Fecha", "Valor inválido", mono=False)
+            self.results_layout.addWidget(card)
 
         # Validación de Trama
         validation = validate_result(result)
@@ -843,25 +931,60 @@ class MainWindow(QMainWindow):
             add_tlv_rows(card, result.emv)
             self.results_layout.addWidget(card)
 
-        # Payload posterior (p. ej. GZIP propietario tras DE64)
+        # Payload posterior (p. ej. GZIP/texto propietario tras DE64)
         if result.trailing_payload is not None:
             p = result.trailing_payload
             card = Card()
             card.layout.addWidget(SectionTitle("Payload posterior"))
             if p.status == "confirmed":
-                self._kv(card, "Tipo", "GZIP (gzip comprimido)", mono=False)
+                if p.kind == "gzip":
+                    tipo = "GZIP (gzip comprimido)"
+                elif p.kind == "text":
+                    tipo = "Texto (ASCII)"
+                else:
+                    tipo = "Binario"
+                self._kv(card, "Tipo", tipo, mono=False)
             else:
                 self._kv(card, "Tipo", "Posible payload propietario", mono=False)
                 self._kv(card, "Motivo", p.reason, mono=False)
-            self._kv(card, "Longitud declarada", f"{p.declared_length} bytes")
+            self._kv(card, "Prefijo de longitud",
+                     f"0x{p.declared_length:04X} = {p.declared_length} bytes")
             self._kv(card, "Longitud disponible", f"{p.available_length} bytes")
+            self._kv(card, "Offset en esta trama", f"byte {p.offset_hex // 2}")
+
+            # Procedencia exacta: cuántos bytes vienen dentro del último campo
+            # (p. ej. DE64) y cuántos continúan después. Así queda claro que el
+            # contenido pertenece a ESTA trama y no a un análisis anterior.
+            last_field = result.fields[-1] if result.fields else None
+            if last_field is not None and p.offset_hex >= last_field.offset_hex:
+                inside = max(0, (
+                    last_field.offset_hex + len(last_field.raw_hex) - p.offset_hex
+                ) // 2)
+                outside = max(0, p.available_length - inside)
+                self._kv(card, "Procedencia",
+                         f"DE{last_field.number} · byte {last_field.offset_hex // 2}",
+                         mono=False)
+                self._kv(card, "Distribución",
+                         f"{inside} bytes dentro de DE{last_field.number} + "
+                         f"{outside} bytes posteriores", mono=False)
             if p.decompressed_length is not None:
-                self._kv(card, "Estado", f"Descomprimido correctamente — {p.decompressed_length} bytes")
+                self._kv(card, "Estado",
+                         f"✓ Descomprimido correctamente — {p.decompressed_length} bytes",
+                         mono=False)
+            elif p.status == "confirmed":
+                self._kv(card, "Estado", "✓ Confirmado en esta trama", mono=False)
+                card.layout.addWidget(make_badge(
+                    "Contenido reconstruido desde esta trama", "green"))
             else:
-                self._kv(card, "Estado", "No se pudo descomprimir")
+                self._kv(card, "Estado", "No se pudo descomprimir", mono=False)
             if p.preview:
+                preview_title = QLabel("Texto reconstruido:")
+                preview_title.setObjectName("muted")
+                card.layout.addWidget(preview_title)
                 preview = QLabel(p.preview)
-                preview.setObjectName("hexSmall")
+                preview.setObjectName("payloadText")
+                preview.setTextFormat(Qt.PlainText)
+                preview.setTextInteractionFlags(Qt.TextSelectableByMouse)
                 preview.setWordWrap(True)
                 card.layout.addWidget(preview)
             self.results_layout.addWidget(card)
@@ -899,6 +1022,96 @@ class MainWindow(QMainWindow):
 
         self.results_layout.addStretch(1)
 
+        # El QScrollArea no recalcula solo la altura del contenedor al reconstruir
+        # las tarjetas; sin esto las tarjetas se comprimen y el texto no se ve.
+        # Se ajusta solo la altura para que el ancho lo controle el scroll.
+        self._refresh_results_height()
+        if getattr(self, "results_scroll", None) is not None:
+            self.results_scroll.verticalScrollBar().setValue(0)
+
+    def _refresh_results_height(self):
+        """Ajusta la altura del contenedor de resultados sin tocar su ancho."""
+        if getattr(self, "results_container", None) is None:
+            return
+        self.results_layout.activate()
+        hint = self.results_layout.sizeHint().height()
+        viewport = self.results_scroll.viewport().height() if getattr(
+            self, "results_scroll", None) is not None else 0
+        self.results_container.setMinimumWidth(0)
+        self.results_container.setMinimumHeight(max(hint, viewport))
+        self.results_container.updateGeometry()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Al cambiar el ancho, los textos con salto de línea necesitan otra altura.
+        if getattr(self, "results_container", None) is not None:
+            QTimer.singleShot(0, self._refresh_results_height)
+
+    def _elements_section(self, card, breakdown):
+        """Muestra un campo compuesto (DE60/DE61/DE63) como lista plegable."""
+        box = QFrame()
+        box.setObjectName("elementsBox")
+        box_lay = QVBoxLayout(box)
+        box_lay.setContentsMargins(8, 4, 8, 4)
+        box_lay.setSpacing(0)
+        if breakdown.note:
+            note = QLabel(breakdown.note)
+            note.setObjectName("muted")
+            note.setContentsMargins(4, 4, 4, 4)
+            box_lay.addWidget(note)
+        for i, element in enumerate(breakdown.elements):
+            row = QFrame()
+            row.setObjectName("elementRow")
+            row.setProperty("alt", "true" if i % 2 else "false")
+            row_lay = QHBoxLayout(row)
+            row_lay.setContentsMargins(6, 5, 6, 5)
+            row_lay.setSpacing(10)
+
+            index = QLabel(f"{element.index:02d}")
+            index.setObjectName("elementIndex")
+            index.setFixedWidth(30)
+            index.setAlignment(Qt.AlignRight | Qt.AlignTop)
+            row_lay.addWidget(index)
+
+            value = QLabel(element.value if element.value else "—")
+            value.setObjectName("elementValue")
+            value.setTextFormat(Qt.PlainText)
+            value.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            value.setWordWrap(True)
+            value.setToolTip(element.value)
+            row_lay.addWidget(value, 1)
+
+            if element.note:
+                note = QLabel(element.note)
+                note.setObjectName("elementNote")
+                note.setAlignment(Qt.AlignRight | Qt.AlignTop)
+                row_lay.addWidget(note)
+
+            box_lay.addWidget(row)
+            if element.detail:
+                detail = QLabel(element.detail)
+                detail.setObjectName("elementDetail")
+                detail.setTextFormat(Qt.PlainText)
+                detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                detail.setWordWrap(True)
+                box_lay.addWidget(detail)
+
+        count_text = ("1 campo" if breakdown.count == 1
+                      else f"{breakdown.count} campos")
+        title = f"Contenido separado · {count_text}"
+        if breakdown.delimiter:
+            kind = "JSON" if breakdown.kind == "json" else f"«{breakdown.delimiter}»"
+            title += f" · {kind}"
+
+        copy_btn = CopyButton(
+            lambda: "\n".join(e.value for e in breakdown.elements),
+            "Copiar lista")
+        section = CollapsibleSection(title, box, header_widgets=[copy_btn])
+        section.set_collapsed(True)
+        section.toggled.connect(
+            lambda _=False: QTimer.singleShot(0, self._refresh_results_height))
+        card.layout.addWidget(section)
+
     def _field_card(self, f):
         card = Card()
 
@@ -923,10 +1136,6 @@ class MainWindow(QMainWindow):
             desc.setWordWrap(True)
             name_col.addWidget(desc)
         header.addLayout(name_col, 1)
-        interp = interpret(f)
-        header.addWidget(make_badge(interp.label, "green" if interp.category == "text" else "accent"))
-        for badge in field_badges(f):
-            header.addWidget(badge)
         ref_btn = QPushButton("ℹ  Ficha")
         ref_btn.setObjectName("ghostButton")
         ref_btn.setCursor(Qt.PointingHandCursor)
@@ -935,6 +1144,22 @@ class MainWindow(QMainWindow):
         ref_btn.clicked.connect(lambda _=False, ff=f: self._open_reference(ff))
         header.addWidget(ref_btn)
         card.layout.addLayout(header)
+
+        # Los badges van en una segunda fila con cuadrícula: así los campos con
+        # nombres/tipos largos no ensanchan la tarjeta ni cortan el contenido.
+        interp = interpret(f)
+        meta_host = QWidget()
+        meta = QGridLayout(meta_host)
+        meta.setContentsMargins(0, 0, 0, 0)
+        meta.setHorizontalSpacing(6)
+        meta.setVerticalSpacing(6)
+        badges = [make_badge(interp.label,
+                             "green" if interp.category == "text" else "accent")]
+        badges.extend(field_badges(f))
+        for i, badge in enumerate(badges):
+            meta.addWidget(badge, i // 3, i % 3)
+        meta.setColumnStretch(3, 1)
+        card.layout.addWidget(meta_host)
 
         if f.has_error:
             err = QLabel(f"⚠ {f.error}")
@@ -947,20 +1172,20 @@ class MainWindow(QMainWindow):
         value_row.setSpacing(8)
         value_label = QLabel(f.value if f.value else "—")
         value_label.setObjectName("fieldValue")
+        value_label.setProperty("compact", "true" if len(f.value or "") > 80 else "false")
         value_label.setTextFormat(Qt.PlainText)
         value_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         value_label.setWordWrap(True)
-        value_row.addWidget(value_label)
+        value_row.addWidget(value_label, 1)
         if f.value:
             value_row.addWidget(CopyButton(lambda f=f: f.value, "Copiar valor"))
-        value_row.addStretch(1)
         card.layout.addLayout(value_row)
 
         if f.value:
             jdata = interpret_data(f)
             if jdata["json_like"]:
-                json_title = QLabel("JSON / lista (interpretación estructural)")
-                json_title.setObjectName("muted")
+                json_title = QLabel("Estructura JSON / lista")
+                json_title.setObjectName("elementsTitle")
                 card.layout.addWidget(json_title)
                 json_label = QLabel(jdata["pretty"])
                 json_label.setObjectName("jsonPreview")
@@ -968,6 +1193,10 @@ class MainWindow(QMainWindow):
                 json_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
                 json_label.setWordWrap(True)
                 card.layout.addWidget(json_label)
+
+        breakdown = split_field(f)
+        if breakdown.is_structured:
+            self._elements_section(card, breakdown)
 
         if f.number in (49, 50, 51) and f.value and f.value.strip().isdigit():
             cur = api.reference_currency(f.value.strip())
@@ -1004,6 +1233,23 @@ class MainWindow(QMainWindow):
             note.setObjectName("muted")
             note.setWordWrap(True)
             card.layout.addWidget(note)
+
+        # En DE64, mostrar el texto encapsulado junto al campo para que quede
+        # claro que pertenece a esta trama (6 bytes aquí + 28 posteriores).
+        payload = getattr(getattr(self, "_current", None), "trailing_payload", None)
+        if (f.number == 64 and payload is not None
+                and payload.offset_hex >= f.offset_hex):
+            inside = max(0, (
+                f.offset_hex + len(f.raw_hex) - payload.offset_hex
+            ) // 2)
+            outside = max(0, payload.available_length - inside)
+            self._kv(card, f"Payload interno ({payload.available_length} bytes)",
+                     payload.preview, mono=False)
+            self._kv(card, "Origen del payload",
+                     f"{inside} bytes en este campo + {outside} posteriores",
+                     mono=False)
+            card.layout.addWidget(make_badge(
+                "✓ Reconstruido desde esta trama", "green"))
         if f.number == 55 and f.emv:
             divider = QFrame()
             divider.setFrameShape(QFrame.HLine)

@@ -151,11 +151,18 @@ def analysis_to_message(result, profile_name, protocol="iso8583"):
             offset_hex=p.offset_hex,
             length_hex=p.available_length * 2,
         )
+        kind_label = {"gzip": "GZIP", "text": "Texto (ASCII)",
+                      "binary": "Binario"}.get(p.kind, p.kind)
         if p.status == "confirmed":
+            if p.decompressed_length is not None:
+                detail = f"Descomprimido: {p.decompressed_length} bytes"
+            elif p.kind == "text":
+                detail = f"Contenido: {p.preview}"
+            else:
+                detail = "Longitud validada"
             node.note = (
-                f"Tipo: GZIP · Longitud declarada: {p.declared_length} bytes · "
-                f"Longitud disponible: {p.available_length} bytes · "
-                f"Descomprimido: {p.decompressed_length} bytes"
+                f"Tipo: {kind_label} · Longitud declarada: {p.declared_length} bytes · "
+                f"Longitud disponible: {p.available_length} bytes · {detail}"
             )
         else:
             node.note = (
@@ -221,6 +228,8 @@ class ISO8583Decoder(ProtocolDecoder):
         for number, fdef in getattr(profile, "elements", {}).items():
             field_defs[number] = fdef
         opts = ParseOptions(
+            has_length_field=getattr(profile, "has_length_field", True),
+            length_field_bytes=getattr(profile, "length_field_bytes", 2),
             has_tpdu=profile.has_tpdu,
             tpdu_length_bytes=profile.tpdu_length,
             numeric_encoding=profile.encoding,
@@ -231,6 +240,13 @@ class ISO8583Decoder(ProtocolDecoder):
             field_defs=field_defs,
         )
         if options is not None:
+            # El layout de cabeceras lo define el perfil. Un caller que deja
+            # los valores por defecto no debe pisarlo (misma regla que para
+            # los prefijos LLVAR/LLLVAR).
+            if getattr(options, "has_length_field", None) is False:
+                opts.has_length_field = False
+            if getattr(options, "length_field_bytes", 2) not in (None, 2):
+                opts.length_field_bytes = options.length_field_bytes
             if getattr(options, "has_tpdu", None) is not None:
                 opts.has_tpdu = options.has_tpdu
             if getattr(options, "tpdu_length_bytes", None) is not None:

@@ -261,6 +261,27 @@ def test_panel_copiar_resultado(qapp):
     assert panel._last_clean == HEX_CONTINUO
 
 
+def test_main_window_limpiar_todo_borra_trama_y_resultados(qapp):
+    """Los dos botones «Limpiar todo» deben borrar entrada y decodificación."""
+    from ui.main_window import MainWindow
+
+    window = MainWindow()
+
+    window.input_edit.setPlainText("00AA")
+    window._current = object()
+    window.btn_clear.click()
+    assert window.input_edit.toPlainText() == ""
+    assert window._current is None
+    assert window.results_layout.count() == 1  # solo el stretch final
+
+    window.input_edit.setPlainText("00BB")
+    window._current = object()
+    window.btn_clear_results.click()
+    assert window.input_edit.toPlainText() == ""
+    assert window._current is None
+    assert window.results_layout.count() == 1
+
+
 def test_panel_enviar_emite_senal(qapp):
     from ui.panels.frame_prep import FramePrepPanel
 
@@ -275,14 +296,69 @@ def test_panel_enviar_emite_senal(qapp):
 
 def test_main_window_tab_preparador_y_envio_sin_analizar(qapp):
     """Enviar al Analizador coloca la trama en el área de entrada SIN analizar."""
+    from core.utils import organize_hex
     from ui.main_window import MainWindow
 
     window = MainWindow()
     titles = [window.tabs.tabText(i) for i in range(window.tabs.count())]
     assert "Preparador" in titles
+    assert "Conversores" in titles
+    assert "Formato" in titles
 
     window._on_frame_prep_send(EXPECTED_HEX_DUMP)
-    assert window.input_edit.toPlainText() == EXPECTED_HEX_DUMP
+    # La trama se organiza sola en líneas de 16 bytes al enviarla.
+    organized, _ = organize_hex(EXPECTED_HEX_DUMP)
+    assert window.input_edit.toPlainText() == organized
     assert window.tabs.currentIndex() == 0
     # No se analizó automáticamente.
     assert window._current is None
+
+
+def test_pegado_hex_se_organiza_automaticamente(qapp):
+    """Al pegar HEX válido el editor lo organiza sin pulsar ningún botón."""
+    from PySide6.QtCore import QMimeData
+
+    from ui.main_window import MainWindow
+
+    window = MainWindow()
+    mime = QMimeData()
+    mime.setText(HEX_CONTINUO)
+    window.input_edit.insertFromMimeData(mime)
+
+    text = window.input_edit.toPlainText()
+    assert "\n" in text
+    assert text.replace("\n", "") == HEX_CONTINUO
+    assert all(len(line) <= 32 for line in text.splitlines())
+
+
+def test_pegado_no_hex_se_conserva_tal_cual(qapp):
+    """Un pegado que no es HEX (hexdump con offsets) no se altera."""
+    from PySide6.QtCore import QMimeData
+
+    from ui.main_window import MainWindow
+
+    window = MainWindow()
+    raw = (
+        "0000   aa 00 04 10 b2 38 00 01 02 c1 80 04 00 00 00 40   .....8........\n"
+        "0010   00 00 00 02 00 70 00 00 00 00 00 02 22 09 09 19   .....p........"
+    )
+    mime = QMimeData()
+    mime.setText(raw)
+    window.input_edit.insertFromMimeData(mime)
+
+    assert window.input_edit.toPlainText() == raw
+
+
+def test_analizar_organiza_la_entrada_sin_boton(qapp):
+    """Pulsar Analizar con HEX continuo lo organiza y lo decodifica igual."""
+    from core.utils import organize_hex
+    from ui.main_window import MainWindow
+    from tests.fixtures.frames import FRAME_POLARIS_0800
+
+    window = MainWindow()
+    window.input_edit.setPlainText(FRAME_POLARIS_0800)
+    window._analyze()
+
+    organized, _ = organize_hex(FRAME_POLARIS_0800)
+    assert window.input_edit.toPlainText() == organized
+    assert window._current is not None

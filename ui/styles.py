@@ -73,6 +73,8 @@ QLabel#sectionTitle {
     font-size: 15px;
     font-weight: 700;
     color: #4c9aff;
+    border-bottom: 1px solid #26303d;
+    padding-bottom: 5px;
 }
 QLabel#cardTitle {
     font-size: 14px;
@@ -89,6 +91,7 @@ QLabel#fieldName {
 }
 QLabel#fieldDesc {
     color: #9aa7ba;
+    font-size: 12px;
 }
 QLabel#mono {
     font-family: "Cascadia Code", "Consolas", "Courier New", monospace;
@@ -132,6 +135,72 @@ QLabel#fieldValue {
     border-radius: 6px;
     padding: 5px 12px;
     selection-background-color: #2f5da8;
+}
+QLabel#fieldValue[compact="true"] {
+    font-size: 12px;
+    font-weight: 500;
+    color: #cfe3ff;
+    background-color: #102034;
+    border: 1px solid #263c5c;
+    padding: 6px 10px;
+}
+QLabel#jsonPreview {
+    font-family: "Cascadia Code", "Consolas", "Courier New", monospace;
+    color: #b9d7ff;
+    background-color: #101a26;
+    border: 1px solid #26303d;
+    border-radius: 6px;
+    padding: 8px 10px;
+    font-size: 12px;
+}
+QLabel#payloadText {
+    font-family: "Cascadia Code", "Consolas", "Courier New", monospace;
+    color: #9fe6b5;
+    background-color: #10241a;
+    border: 1px solid #1f5a37;
+    border-radius: 6px;
+    padding: 8px 10px;
+    font-size: 13px;
+}
+QLabel#elementsTitle {
+    font-size: 13px;
+    font-weight: 700;
+    color: #c6d2de;
+}
+QFrame#elementsBox {
+    background-color: #151b23;
+    border: 1px solid #2b3744;
+    border-radius: 8px;
+}
+QFrame#elementRow {
+    background-color: transparent;
+    border: none;
+    border-bottom: 1px solid #222c39;
+}
+QFrame#elementRow[alt="true"] {
+    background-color: #19222e;
+}
+QLabel#elementIndex {
+    font-family: "Cascadia Code", "Consolas", "Courier New", monospace;
+    color: #7db4ff;
+    font-size: 11px;
+    font-weight: 700;
+}
+QLabel#elementValue {
+    font-family: "Cascadia Code", "Consolas", "Courier New", monospace;
+    color: #dce9fa;
+    font-size: 12px;
+}
+QLabel#elementNote {
+    color: #8a97a8;
+    font-size: 11px;
+    padding-left: 4px;
+}
+QLabel#elementDetail {
+    font-family: "Cascadia Code", "Consolas", "Courier New", monospace;
+    color: #7fb08f;
+    font-size: 11px;
+    padding: 2px 0 6px 40px;
 }
 QLabel#hexSmall {
     font-family: "Cascadia Code", "Consolas", "Courier New", monospace;
@@ -368,11 +437,12 @@ QTabBar::tab {
     color: #9aa7ba;
     border: 1px solid #2b3744;
     border-bottom: none;
-    padding: 8px 18px;
-    margin-right: 3px;
+    padding: 7px 11px;
+    margin-right: 2px;
     border-top-left-radius: 8px;
     border-top-right-radius: 8px;
     font-weight: 600;
+    font-size: 12px;
 }
 QTabBar::tab:selected {
     background-color: #263041;

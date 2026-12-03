@@ -34,6 +34,14 @@ class FormatterPanel(QWidget):
         title.setObjectName("panelTitle")
         lay.addWidget(title)
 
+        hint = QLabel(
+            "Convierta una trama HEX en una vista de bytes legible, con "
+            "columnas configurable y columna ASCII opcional."
+        )
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+
         controls = QHBoxLayout()
         controls.setSpacing(8)
         controls.addWidget(QLabel("Estilo:"))
@@ -60,12 +68,22 @@ class FormatterPanel(QWidget):
         controls.addWidget(self.btn_format)
         lay.addLayout(controls)
 
+        lay.addWidget(QLabel("Trama de entrada:"))
         self.input_edit = QPlainTextEdit()
+        self.input_edit.setObjectName("inputEdit")
         self.input_edit.setPlaceholderText(
             "Pegue la trama hexadecimal aquí…\n\nEj.: 0064608000000108102020000002800010"
         )
-        self.input_edit.setMinimumHeight(120)
-        lay.addWidget(self.input_edit)
+        self.input_edit.setMinimumHeight(110)
+        lay.addWidget(self.input_edit, 1)
+
+        lay.addWidget(QLabel("Resultado formateado:"))
+        self.output_edit = QPlainTextEdit()
+        self.output_edit.setObjectName("outputEdit")
+        self.output_edit.setReadOnly(True)
+        self.output_edit.setPlaceholderText("Resultado formateado…")
+        self.output_edit.setMinimumHeight(140)
+        lay.addWidget(self.output_edit, 1)
 
         tool_row = QHBoxLayout()
         tool_row.setSpacing(8)
@@ -77,12 +95,6 @@ class FormatterPanel(QWidget):
         tool_row.addWidget(self.btn_clear)
         tool_row.addStretch(1)
         lay.addLayout(tool_row)
-
-        self.output_edit = QPlainTextEdit()
-        self.output_edit.setObjectName("outputEdit")
-        self.output_edit.setReadOnly(True)
-        self.output_edit.setPlaceholderText("Resultado formateado…")
-        lay.addWidget(self.output_edit, 1)
 
         self.status_label = QLabel("")
         self.status_label.setObjectName("muted")

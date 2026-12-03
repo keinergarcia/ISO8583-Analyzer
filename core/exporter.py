@@ -137,7 +137,12 @@ def result_to_text(result) -> str:
         p = result.trailing_payload
         lines.append("--- Payload posterior ---")
         if p.status == "confirmed":
-            lines.append("Tipo:              GZIP (gzip comprimido)")
+            if p.kind == "gzip":
+                lines.append("Tipo:              GZIP (gzip comprimido)")
+            elif p.kind == "text":
+                lines.append("Tipo:              Texto (ASCII)")
+            else:
+                lines.append("Tipo:              Binario")
         else:
             lines.append("Tipo:              posible_gzip — no verificado")
             lines.append(f"Motivo:            {p.reason}")
@@ -145,6 +150,8 @@ def result_to_text(result) -> str:
         lines.append(f"Longitud disponible: {p.available_length} bytes")
         if p.decompressed_length is not None:
             lines.append(f"Estado:            Descomprimido correctamente — {p.decompressed_length} bytes")
+        elif p.status == "confirmed":
+            lines.append(f"Estado:            Contenido validado — {p.declared_length} bytes")
         else:
             lines.append(f"Estado:            No se pudo descomprimir ({p.reason})")
         lines.append(f"Offset hex:        {p.offset_hex}")
